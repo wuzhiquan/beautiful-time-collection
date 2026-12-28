@@ -1,0 +1,25 @@
+{
+  "name": "beautiful-time-collection",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c yellow,cyan \"npm run dev -w @timebook/api\" \"npm run dev -w @timebook/web\"",
+    "build": "npm run build -w @timebook/shared && npm run build -w @timebook/api && npm run build -w @timebook/web",
+    "setup": "node scripts/setup.mjs",
+    "test": "npm run test -w @timebook/api",
+    "db:generate": "npm run db:generate -w @timebook/api",
+    "db:push": "npm run db:push -w @timebook/api",
+    "db:studio": "npm run db:studio -w @timebook/api",
+    "db:migrate": "npm run db:migrate -w @timebook/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

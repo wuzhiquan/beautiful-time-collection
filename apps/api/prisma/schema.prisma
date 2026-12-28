@@ -1,0 +1,86 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                   String           @id @default(cuid())
+  email                String           @unique
+  displayName          String
+  passwordHash         String
+  securityQuestion     String
+  securityAnswerHash   String
+  avatarUrl            String?
+  /** 明信片模板 id（对应前端模板库），默认 kraft */
+  postcardTemplate     String           @default("kraft")
+  /** 明信片底部 tips 文案 */
+  postcardTips         String           @default("美好时光集 · 留住此刻")
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+  refreshTokens        RefreshToken[]
+  entries              LifeEntry[]
+  events               ImportantEvent[]
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid())
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model LifeEntry {
+  id          String       @id @default(cuid())
+  content     String
+  mood        String
+  tagsJson    String       @default("[]")
+  occurredAt  DateTime
+  isFavorite  Boolean      @default(false)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  userId      String
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  images      EntryImage[]
+
+  @@index([userId, occurredAt])
+  @@index([userId, mood])
+  @@index([userId, isFavorite])
+}
+
+model EntryImage {
+  id           String    @id @default(cuid())
+  storageName  String    @unique
+  originalName String
+  mimeType     String
+  size         Int
+  createdAt    DateTime  @default(now())
+  entryId      String
+  entry        LifeEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@index([entryId])
+}
+
+model ImportantEvent {
+  id         String   @id @default(cuid())
+  title      String
+  eventAt    DateTime
+  allDay     Boolean  @default(false)
+  category   String
+  priority   String   @default("MEDIUM")
+  notes      String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, eventAt])
+}
