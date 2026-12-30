@@ -5,3 +5,9 @@
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteRule ^ index.php [L]
 </IfModule>
+
+# 共享主机 CGI/FastCGI 模式下 Apache 默认不传 Authorization 头给 PHP，
+# 用 SetEnvIf 复制一份（mod_rewrite 改名后后端兼容读取 REDIRECT_HTTP_AUTHORIZATION）
+<IfModule mod_setenvif.c>
+  SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+</IfModule>
