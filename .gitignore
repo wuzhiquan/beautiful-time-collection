@@ -18,6 +18,12 @@ apps/api/uploads/*
 !apps/api/uploads/.gitkeep
 apps/api/uploads/.tmp/
 
+# ---------- PHP 版：前端构建产物（由 frontend/ 构建生成，可重新构建） ----------
+PHP版/public/assets/
+PHP版/public/favicon.svg
+PHP版/public/index.html
+PHP版/public/icons.svg
+
 # ---------- 工具 / 平台本地状态 ----------
 .workbuddy/
 .wbapp_*.genie

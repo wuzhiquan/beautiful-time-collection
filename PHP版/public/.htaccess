@@ -1,0 +1,15 @@
+# 美好时光集 PHP 版 - 站点根目录重写规则
+# /api/* 交给 api/.htaccess 转发到 api/index.php（PHP 后端）
+# 其余请求：存在文件/目录则直接返回，否则回退到 index.html（前端 SPA 路由）
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  RewriteRule ^api(/|$) - [L]
+
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  RewriteRule ^ index.html [L]
+</IfModule>

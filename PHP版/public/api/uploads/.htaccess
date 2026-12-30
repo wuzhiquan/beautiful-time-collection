@@ -1,0 +1,8 @@
+# 上传目录禁止直接访问：图片必须携带认证令牌经 /api/entries/images/:id 读取
+<IfModule mod_authz_core.c>
+  Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+  Order Deny,Allow
+  Deny from all
+</IfModule>
