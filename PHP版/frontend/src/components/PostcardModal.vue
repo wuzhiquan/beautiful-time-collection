@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { toBlob } from 'html-to-image'
+import { toSvg } from 'html-to-image'
 import { Download, Image as ImageIcon, Palette, Layers } from 'lucide-vue-next'
 import type { LifeEntryDto } from '@timebook/shared'
 import AppModal from './AppModal.vue'
@@ -14,6 +14,8 @@ import { renderSimpleMarkdown, hasComplexMarkdown } from '../utils/postcardMarkd
 import { getPostcardTemplate, DEFAULT_POSTCARD_TIPS } from '../postcard/templates'
 
 type TemplateKey = 'paper' | 'mood' | 'collage'
+/** 导出库的参数类型（库未导出 Options，从函数签名推导） */
+type HtmlToImageOptions = NonNullable<Parameters<typeof toSvg>[1]>
 
 const props = defineProps<{
   open: boolean
@@ -66,13 +68,93 @@ const templates: Array<{ key: TemplateKey; label: string; icon: typeof ImageIcon
   { key: 'collage', label: '拼图', icon: Layers },
 ]
 
-const exportBg = computed(() =>
-  selectedTemplate.value === 'collage' ? effectiveTemplate.value.palette.bgPlain : '#fffdf8',
-)
-
 function releaseImages() {
-  for (const url of Object.values(imgUrls.value)) URL.revokeObjectURL(url)
+  // data: 地址无需 revoke，保留兜底以防历史 objectURL 残留
+  for (const url of Object.values(imgUrls.value)) {
+    if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+  }
   imgUrls.value = {}
+}
+
+function blobToDataURL(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as string)
+    reader.onerror = () => reject(reader.error ?? new Error('图片读取失败'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+/**
+ * 各布局中单张图片在卡片里的显示尺寸（单位 em，卡片字号 15px）。
+ * 导出前按这个尺寸缩小原图：iPhone 内核渲染导出图时，内嵌图片越大越容易画不出来
+ * （实测约 55KB 的能显示，300KB 以上的变成灰块），所以必须缩到接近实际显示尺寸。
+ */
+const SLOT_EM: Record<string, [number, number]> = {
+  'photo-top': [12.2, 8.4],
+  'photo-left': [9.5, 5.6],
+  grid: [12.2, 7.4],
+  split: [12, 26],
+  frame: [24.6, 15],
+  banner: [24.6, 12],
+  classic: [9.5, 16],
+  scene: [8, 6],
+  'tall-left': [12, 17.5],
+  'tall-duo': [10.2, 13.5],
+}
+/** 极简/心情模板不显示图片；未知布局按通用尺寸兜底 */
+const FALLBACK_PX: [number, number] = [480, 480]
+
+/** 当前布局下单张图片需要的像素尺寸（显示尺寸 × 导出倍率 2 × 1.25 余量） */
+function slotPixelSize(): [number, number] {
+  const em = SLOT_EM[effectiveTemplate.value.layout] ?? null
+  if (!em) return FALLBACK_PX
+  return [Math.ceil(em[0] * 15 * 2 * 1.25), Math.ceil(em[1] * 15 * 2 * 1.25)]
+}
+
+/**
+ * 把原图缩到卡片里的实际显示尺寸，并压成 JPEG（仅含透明像素时保留 PNG）。
+ */
+async function prepareImage(blob: Blob): Promise<string> {
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image()
+      image.onload = () => resolve(image)
+      image.onerror = () => reject(new Error('图片解码失败'))
+      image.src = objectUrl
+    })
+    const [maxW, maxH] = slotPixelSize()
+    const scale = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight)
+    const width = Math.max(1, Math.round(img.naturalWidth * scale))
+    const height = Math.max(1, Math.round(img.naturalHeight * scale))
+
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('canvas 不可用')
+    ctx.drawImage(img, 0, 0, width, height)
+
+    let transparent = false
+    try {
+      const pixels = ctx.getImageData(0, 0, width, height).data
+      for (let i = 3; i < pixels.length; i += 4 * 97) {
+        if (pixels[i] < 255) {
+          transparent = true
+          break
+        }
+      }
+    } catch {
+      /* 读不到像素时按不透明处理 */
+    }
+    return transparent ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.86)
+  } catch {
+    // 解码/缩放失败时退回原图内联，不影响导出流程
+    return blobToDataURL(blob)
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
 }
 
 async function loadImages() {
@@ -82,13 +164,31 @@ async function loadImages() {
   await Promise.all(
     images.slice(0, 4).map(async (img) => {
       try {
-        const blob = await entriesApi.imageBlob(img.id)
-        imgUrls.value = { ...imgUrls.value, [img.id]: URL.createObjectURL(blob) }
+        const blob = await fetchImageBlob(img.id)
+        // 关键：用 data: 内联地址而非 blob: 地址。
+        // 导出库对 blob: 地址要做二次抓取转换，手机（iOS Safari）上会静默失败
+        // 导致导出图里出现灰色空占位；data: 地址会被直接嵌入，无失败点。
+        const dataUrl = await prepareImage(blob)
+        imgUrls.value = { ...imgUrls.value, [img.id]: dataUrl }
       } catch {
         /* 单张失败不影响其余 */
       }
     }),
   )
+}
+
+/** 带重试的图片加载：并发请求撞上令牌轮换时，个别图片会拿到滞后 401 */
+async function fetchImageBlob(id: string, attempts = 3): Promise<Blob> {
+  let lastError: unknown
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await entriesApi.imageBlob(id)
+    } catch (error) {
+      lastError = error
+      await new Promise((resolve) => setTimeout(resolve, 400 * (i + 1)))
+    }
+  }
+  throw lastError
 }
 
 watch(
@@ -120,16 +220,50 @@ async function preload(node: HTMLElement) {
   )
 }
 
+/** 导出倍率：卡片 1 CSS 像素 = 2 导出像素 */
+const EXPORT_RATIO = 2
+
 async function exportBlob(): Promise<Blob> {
   const node = cardRef.value
   if (!node) throw new Error('未找到明信片节点')
+  // 捕获外层容器（.pc-capture 已收缩到恰好包住卡片）。
   await preload(node)
-  // cacheBust 必须关掉：记录图片是 blob: 临时地址，加 ?t= 查询串会让地址失效，导致导出失败
-  const blob = await toBlob(node, {
-    pixelRatio: 2,
-    backgroundColor: exportBg.value,
+  const options: HtmlToImageOptions = {
+    pixelRatio: EXPORT_RATIO,
+    // cacheBust 必须关掉：图片已是 data: 内联地址，加 ?t= 查询串会让地址失效
     cacheBust: false,
+    // 关键：导出库会把计算样式原样复制到克隆体，而居中用的 auto 边距
+    // 在计算样式中会解析成具体像素（如左右各 130px），克隆体被推到右侧导致
+    // 导出图错位、右侧被裁切。这里强制清零，保证克隆体顶格铺满画布。
+    style: { margin: '0', marginLeft: '0', marginRight: '0' },
+  }
+
+  // 只让导出库生成矢量图，最后一步"画到画布"由我们自己控制：
+  // iPhone 内核对刚加载完的矢量图里的内嵌图片是异步解码的，立即绘制会漏画。
+  const dataUrl = await toSvg(node, options)
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('明信片渲染失败'))
+    img.src = dataUrl
   })
+  // 等内嵌图片解码完成再绘制
+  try {
+    await image.decode()
+  } catch {
+    /* 个别内核不支持 decode()，靠下面的等待兜底 */
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200))
+
+  const rect = node.getBoundingClientRect()
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(rect.width * EXPORT_RATIO))
+  canvas.height = Math.max(1, Math.round(rect.height * EXPORT_RATIO))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('canvas 不可用')
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('生成图片为空')
   return blob
 }
@@ -239,8 +373,10 @@ async function download() {
 }
 
 .pc-capture {
-  display: block;
-  width: 100%;
+  /* 收缩到恰好包住卡片：导出时没有多余留白/背景。
+     居中交给父级 flex（.pc-stage justify-content），
+     这里不能写 margin: 0 auto —— 计算样式中的 auto 边距会被导出库复制成具体像素，导致错位 */
+  width: fit-content;
   max-width: 100%;
   min-width: 0;
   line-height: 0;
@@ -385,6 +521,11 @@ async function download() {
 @media (max-width: 640px) {
   .pc-stage {
     padding: 2px 0 8px;
+  }
+
+  /* 窄屏卡片本来就占满宽度，容器恢复 100% 避免 fit-content 与百分比宽度互相依赖 */
+  .pc-capture {
+    width: 100%;
   }
 
   .pc-capture :deep(.pcard) {

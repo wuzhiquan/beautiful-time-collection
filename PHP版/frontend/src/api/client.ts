@@ -116,6 +116,8 @@ const NETWORK_ERROR = () => new ApiError({ status: 0, code: 'NETWORK_ERROR', mes
 /* ------------------------------------------------------------------ */
 
 let refreshPromise: Promise<string | null> | null = null
+/** 最近一次刷新成功的时间戳：用于识别"旧令牌的滞后 401" */
+let lastRefreshSuccessAt = 0
 
 async function requestNewAccessToken(): Promise<string | null> {
   try {
@@ -133,6 +135,7 @@ async function requestNewAccessToken(): Promise<string | null> {
     if (!token) return null
 
     accessToken = token
+    lastRefreshSuccessAt = Date.now()
     return token
   } catch {
     return null
@@ -221,7 +224,12 @@ async function request<T>(path: string, config: RequestConfig = {}, retried = fa
 
   // 401：单飞刷新后仅重试一次
   if (response.status === 401 && !retried && !skipRefresh && path !== '/auth/refresh') {
-    const nextToken = await refreshAccessToken()
+    let nextToken = await refreshAccessToken()
+    if (!nextToken && accessToken && Date.now() - lastRefreshSuccessAt < 3000) {
+      // 刚刚刷新成功过（刷新令牌已轮换作废），本次 401 是旧令牌发出的
+      // 滞后响应（并发请求竞态），直接携带新令牌重试即可
+      nextToken = accessToken
+    }
     if (nextToken) {
       return request<T>(path, config, true)
     }

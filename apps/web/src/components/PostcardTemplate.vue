@@ -201,9 +201,9 @@ const rootStyle = computed(() => ({
   aspect-ratio: 3 / 2;
 }
 
-/* .pcard.is-landscape .pc-main {
+.pcard.is-landscape .pc-main {
   min-height: 0;
-} */
+}
 
 /* 横版 banner（素纸纹理）：3:2 高度有限，放宽图区并减到 4 行（≥100 字） */
 .pcard.is-landscape.pcard-banner .media-banner .pc-img {
